@@ -451,6 +451,7 @@ export async function generateStoryVideo({ scenes, size, style = {}, audioFile =
     subtitleMode:    style.subtitleMode    || 'word-by-word',
     showWatermark:   style.showWatermark !== false,
     brandName:       style.brandName       || '',
+    mediaMode:       style.mediaMode        || 'dynamic',
   };
 
   // Track every blob URL we create so we can revoke them after recording
@@ -503,7 +504,7 @@ export async function generateStoryVideo({ scenes, size, style = {}, audioFile =
       const media = await fetchSceneMedia({
         stockQuery:  scenes[i].stockQuery || '',
         imagePrompt: scenes[i].imagePrompt || scenes[i].caption || scenes[i].hook || 'lifestyle photography',
-      }, { orientation: isPortrait ? 'portrait' : 'landscape', preferVideo: true });
+      }, { orientation: isPortrait ? 'portrait' : 'landscape', preferVideo: styleOpts.mediaMode !== 'stills' });
 
       if (media?.kind === 'video') {
         scenes[i]._video = media.el;

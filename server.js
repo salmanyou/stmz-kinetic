@@ -329,15 +329,21 @@ function getClientIp(req) {
 // Set ADMIN_EMAILS in .env as a comma-separated list of Gmail addresses
 // that get unlimited free access regardless of subscription. Example:
 //   ADMIN_EMAILS=you@gmail.com,cofounder@gmail.com
-const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
-  .toLowerCase()
-  .split(',')
+const ADMIN_EMAILS = [
+  'syedimranyousafpk836@gmail.com',
+  'salmanyousafpk571@gmail.com',
+  ...(process.env.ADMIN_EMAILS || '').split(','),
+]
+  .map(s => s.toLowerCase())
   .map(s => s.trim())
   .filter(Boolean);
 
 async function checkSubscription(req) {
   try {
-    if (!adminAuth || !adminDb) return { active:false, expiresAt:null, tier:null, reason:'no-admin' };
+    // Auth is enough to verify the two founder accounts. Firestore is only
+    // needed for ordinary subscription lookups, so a temporary DB outage
+    // must not lock the owners out of their own workspace.
+    if (!adminAuth) return { active:false, expiresAt:null, tier:null, reason:'no-admin' };
     const authz = req.headers.authorization || '';
     const token = authz.startsWith('Bearer ') ? authz.slice(7) : null;
     if (!token) return { active:false, expiresAt:null, tier:null, reason:'no-token' };
@@ -346,6 +352,7 @@ async function checkSubscription(req) {
     if (decoded.email && ADMIN_EMAILS.includes(decoded.email.toLowerCase())) {
       return { active:true, founder:true, expiresAt:null, tier:'founder', uid:decoded.uid };
     }
+    if (!adminDb) return { active:false, expiresAt:null, tier:null, uid:decoded.uid, reason:'no-db' };
     const snap = await adminDb.collection('users').doc(decoded.uid).get();
     if (!snap.exists) return { active:false, expiresAt:null, tier:null, uid:decoded.uid };
     const sub = snap.data()?.subscription;
@@ -1255,10 +1262,10 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // Aggressively prevent browser caching of HTML & JS so a deploy takes
 // effect immediately (was the cause of "old browsers don't see new modules").
-// Static assets (CSS, SVG, manifest) cache normally.
+// Keep mutable app assets revalidated so users never get stranded on an old UI.
 app.use(express.static(PUBLIC_DIR, {
   setHeaders: (res, filePath) => {
-    if (/\.(html|js)$/.test(filePath) || filePath.endsWith('manifest.json') || filePath.endsWith('sw.js')) {
+    if (/\.(html|js|css)$/.test(filePath) || filePath.endsWith('manifest.json') || filePath.endsWith('sw.js')) {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');

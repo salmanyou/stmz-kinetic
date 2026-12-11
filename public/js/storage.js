@@ -130,10 +130,10 @@ export const Storage = {
     }
   },
 
-  /* On sign-in, copy local data into the cloud account, then ALWAYS wipe
-     localStorage so a different signed-out browser tab doesn't show this
-     user's data. Defensive — runs regardless of whether migration found
-     anything. */
+  /* On sign-in, copy local data into the cloud account, then wipe local
+     workspace state only after the migration has completed successfully.
+     A temporary network/Firebase failure must never destroy the anonymous
+     user's drafts before they can be retried. */
   async migrateLocalToCloud() {
     if (!isCloud()) return;
     try {
@@ -151,9 +151,12 @@ export const Storage = {
           await this.savePost(rest);
         }
       }
-    } catch (err) { console.warn('[storage] migration partial:', err); }
-    // ALWAYS clear local — privacy critical, runs whether migration succeeded or not.
-    this.clearAllLocal();
+      this.clearAllLocal();
+      return true;
+    } catch (err) {
+      console.warn('[storage] migration paused; local data was preserved:', err);
+      return false;
+    }
   },
 
   /* Wipe every stmz_* key from this browser. Used on sign-in (post-migration)

@@ -22,6 +22,32 @@ let editingPostId = null;
 /* ---------------- helpers ---------------- */
 const $ = (id) => document.getElementById(id);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+function uuid() { return globalThis.crypto?.randomUUID?.() || ('b' + Math.random().toString(36).slice(2, 11)); }
+const UI_ICONS = {
+  dashboard: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  generate: '<path d="m13 2-9 12h7l-1 8 9-12h-7z"/>',
+  autopilot: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2M5 5l-2 2M19 5l2 2"/>',
+  planner: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18M7 14h.01M12 14h.01M17 14h.01M7 18h.01M12 18h.01"/>',
+  monthplan: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18M15 3v18"/>',
+  ideas: '<path d="m12 3 1.4 4.6L18 9l-4.6 1.4L12 15l-1.4-4.6L6 9l4.6-1.4zM19 15l.7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7z"/>',
+  video: '<rect x="3" y="5" width="14" height="14" rx="2"/><path d="m17 10 4-2v8l-4-2zM8 9.5l4 2.5-4 2.5z"/>',
+  contentlift: '<path d="M12 16V4M8 8l4-4 4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>',
+  bulk: '<path d="m12 3 8 4-8 4-8-4zM4 12l8 4 8-4M4 17l8 4 8-4"/>',
+  reply: '<path d="M20 11.5a7.5 7.5 0 0 1-8 7.5 9 9 0 0 1-4-.9L4 20l1.1-3.5A7.3 7.3 0 0 1 4.5 12 7.5 7.5 0 0 1 12 4.5a7.5 7.5 0 0 1 8 7z"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>',
+  analytics: '<path d="M4 19V5M4 19h17"/><rect x="7" y="12" width="3" height="5" rx=".5"/><rect x="12" y="8" width="3" height="9" rx=".5"/><rect x="17" y="4" width="3" height="13" rx=".5"/>',
+  library: '<path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H20v16H7.5A2.5 2.5 0 0 0 5 20.5z"/><path d="M5 4.5v16M8 6h8M8 10h8"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18M7 14h.01M12 14h.01M17 14h.01M7 18h.01M12 18h.01"/>',
+  templates: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 9v12M7 6h.01M12 6h.01"/>',
+  assistant: '<rect x="5" y="6" width="14" height="13" rx="3"/><path d="M9 6V4h6v2M8 12h.01M12 12h.01M16 12h.01M9 16h6"/>',
+  integrations: '<path d="M4 8h14M16 5l3 3-3 3M20 16H6M8 13l-3 3 3 3"/>',
+  brands: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m8 10 4 2 4-2M12 12v5"/>',
+  support: '<circle cx="12" cy="12" r="9"/><path d="M9.7 9a2.5 2.5 0 1 1 4.1 1.9c-1 .8-1.8 1.2-1.8 2.6M12 17h.01"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  bolt: '<path d="m13 2-9 12h7l-1 8 9-12h-7z"/>'
+};
+function uiIcon(name, size = 18) { return `<svg class="ui-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_ICONS[name] || UI_ICONS.dashboard}</svg>`; }
+function hydrateIcons(root = document) { $$('[data-icon]', root).forEach(el => { if (!el.innerHTML.trim()) el.innerHTML = uiIcon(el.dataset.icon, el.classList.contains('feature-glyph') ? 22 : 18); }); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 2600); }
 function fmtDate(ts) { if (!ts) return '—'; const d = new Date(ts); return d.toLocaleDateString(undefined, { month:'short', day:'numeric' }); }
@@ -30,6 +56,17 @@ function demoUsed() { return parseInt(localStorage.getItem(todayKey()) || '0', 1
 function demoLeft() { return Math.max(0, DEMO_LIMIT - demoUsed()); }
 function demoBump() { localStorage.setItem(todayKey(), String(demoUsed() + 1)); refreshSidebar(); }
 async function authToken() { if (user) { try { return await getIdToken(user); } catch { return null; } } return null; }
+
+function updateWorkspaceStatus() {
+  const status = document.querySelector('.system-status');
+  if (!status) return;
+  const brand = activeBrand();
+  const hasChannel = !!(integrations?.linkedin || integrations?.webhookUrl || integrations?.telegram);
+  const label = !brand ? 'Setup in progress' : autopilot?.enabled ? 'AutoPilot active' : hasChannel ? 'Ready to publish' : 'Ready to create';
+  status.innerHTML = `<i></i> ${label}`;
+  status.classList.toggle('is-setup', !brand);
+  status.classList.toggle('is-active', !!brand && !!autopilot?.enabled);
+}
 
 function refreshSidebar() {
   $('libCount').textContent = posts.length;
@@ -43,11 +80,74 @@ function refreshSidebar() {
   } else {
     $('planInfo').textContent = `${demoLeft()} batches left today`;
   }
+  const topbarBrand = $('topbarBrand');
+  if (topbarBrand) topbarBrand.textContent = activeBrand()?.name || 'No brand selected';
+  updateWorkspaceStatus();
   $('upgradeBtn').style.display = (subscribed || isFounder()) ? 'none' : 'inline-flex';
   $('authLink').textContent = user ? 'Sign out' : 'Sign in';
 }
 function activeBrand() { return brands.find(b => b.id === activeBrandId) || null; }
 function brandName(id) { const b = brands.find(b => b.id === id); return b ? b.name : '—'; }
+
+function renderSetupGuide() {
+  const brand = activeBrand();
+  const hasChannel = !!(integrations?.linkedin || integrations?.webhookUrl || integrations?.telegram);
+  const steps = [
+    {
+      icon: 'brands',
+      eyebrow: '01 / FOUNDATION',
+      title: brand ? 'Brand profile is ready' : 'Create your brand profile',
+      detail: brand ? `${brand.name} is the voice behind your workspace.` : 'Give the AI your offer, audience and tone so every post sounds like you.',
+      done: !!brand,
+      action: brand ? "location.hash='#/brands'" : 'STMZ.newBrand()',
+      actionLabel: brand ? 'Review brand' : 'Create brand'
+    },
+    {
+      icon: 'generate',
+      eyebrow: '02 / MOMENTUM',
+      title: posts.length ? 'Your content engine is moving' : 'Generate your first week',
+      detail: posts.length ? `${posts.length} ${posts.length === 1 ? 'post is' : 'posts are'} in your library.` : 'Create a balanced batch for the week in one guided run.',
+      done: posts.length > 0,
+      action: "location.hash='#/generate'",
+      actionLabel: posts.length ? 'Generate more' : 'Generate batch'
+    },
+    {
+      icon: 'integrations',
+      eyebrow: '03 / DISTRIBUTION',
+      title: hasChannel ? 'A publishing route is connected' : 'Connect a publishing route',
+      detail: hasChannel ? 'Your workspace has a channel ready for delivery.' : 'Connect LinkedIn or a webhook so approved posts can leave the workspace.',
+      done: hasChannel,
+      action: "location.hash='#/integrations'",
+      actionLabel: hasChannel ? 'Manage channels' : 'Connect channel'
+    },
+    {
+      icon: 'autopilot',
+      eyebrow: '04 / COMPOUNDING',
+      title: autopilot?.enabled ? 'AutoPilot is active' : 'Turn on AutoPilot',
+      detail: autopilot?.enabled ? 'Your recurring content workflow is configured.' : 'Let STMZ prepare your next batch every week while you stay in control.',
+      done: !!autopilot?.enabled,
+      action: "location.hash='#/autopilot'",
+      actionLabel: autopilot?.enabled ? 'Tune AutoPilot' : 'Configure AutoPilot'
+    }
+  ];
+  const completed = steps.filter(s => s.done).length;
+  if (completed === steps.length) {
+    return `<div class="setup-panel setup-complete">
+      <div class="setup-head"><div><span class="eyebrow">WORKSPACE HEALTH</span><h3>Everything is ready to ship.</h3><p>Your brand, content, distribution and recurring workflow are all connected.</p></div><span class="setup-score"><span data-icon="check"></span> 4 / 4</span></div>
+      <div class="setup-bar"><i style="width:100%"></i></div>
+      <div class="setup-foot"><span>System ready</span><a href="#/dashboard">View command centre ↗</a></div>
+    </div>`;
+  }
+  return `<div class="setup-panel">
+    <div class="setup-head"><div><span class="eyebrow">YOUR COMMAND CENTRE</span><h3>Build a workspace that runs itself.</h3><p>Four small decisions turn STMZ into your repeatable content system.</p></div><span class="setup-score">${completed} / ${steps.length}</span></div>
+    <div class="setup-bar"><i style="width:${Math.round(completed / steps.length * 100)}%"></i></div>
+    <div class="setup-steps">${steps.map((s, i) => `<div class="setup-step ${s.done ? 'is-done' : ''}">
+      <div class="setup-step-top"><span class="setup-index">${s.done ? uiIcon('check', 14) : String(i + 1).padStart(2, '0')}</span><span class="setup-icon" data-icon="${s.icon}"></span><span class="setup-eyebrow">${s.eyebrow}</span></div>
+      <h4>${esc(s.title)}</h4><p>${esc(s.detail)}</p>
+      <button class="btn sm ${s.done ? '' : 'primary'}" onclick="${s.action}">${esc(s.actionLabel)} <b>↗</b></button>
+    </div>`).join('')}</div>
+  </div>`;
+}
 
 /* ---------------- view switching ---------------- */
 function showApp() {
@@ -65,7 +165,13 @@ function goHome() {
   $('topNav').style.display = '';
   window.scrollTo(0, 0);
 }
-function launch(e) { if (e) e.preventDefault(); showApp(); if (!brands.length) newBrand(); }
+function launch(e) {
+  if (e) e.preventDefault();
+  showApp();
+  // First-time visitors get the guided setup. Returning demo users who have
+  // dismissed it still go straight to the brand form, so the CTA never dead-ends.
+  if (!brands.length && !maybeStartOnboarding()) newBrand();
+}
 function toggleSidebar() {
   const sb = $('sidebar');
   const open = !sb.classList.contains('open');
@@ -116,13 +222,18 @@ function router() {
   $$('.nav-item').forEach(b => b.classList.toggle('on', b.dataset.view === key));
   $('viewTitle').textContent = v.title;
   $('viewSub').innerHTML = v.sub;
+  const topbarBrand = $('topbarBrand');
+  if (topbarBrand) topbarBrand.textContent = activeBrand()?.name || 'No brand selected';
+  updateWorkspaceStatus();
   $('sidebar').classList.remove('open');
   document.body.classList.remove('sidebar-locked');
   const _scrim = document.getElementById('sbScrim');
   if (_scrim) _scrim.classList.remove('show');
   v.fn();
+  hydrateIcons();
 }
 window.addEventListener('hashchange', router);
+hydrateIcons();
 
 /* ============================================================
    VIEW: DASHBOARD
@@ -150,9 +261,11 @@ function renderDashboard() {
       <div class="kpi"><div class="k">Drafts · pending · scheduled · posted</div><div class="v" style="font-size:20px">${drafts}<small>·${pending}·${scheduled}·${postedTotal}</small></div></div>
     </div>
 
+    ${renderSetupGuide()}
+
     ${apOn ? `
     <div class="ap-hero" style="margin-top:18px">
-      <h3>⊛ AutoPilot is generating your content</h3>
+      <h3><span class="inline-icon" data-icon="autopilot"></span> AutoPilot is generating your content</h3>
       <p>Next batch: <b class="signal">${apNext ? fmtDate(apNext) : 'on next tick'}</b> · ${autopilot.postsPerWeek || 5} posts/week · ${(autopilot.platforms||[]).join(' + ')}${pending?` · <a href="#" onclick="STMZ.apOpenApprovals();return false" class="signal">${pending} pending approval →</a>`:''}</p>
     </div>
     ` : (subscribed && subscribed.tier !== 'starter' ? `
@@ -165,10 +278,10 @@ function renderDashboard() {
 
     <div class="section-title">Quick actions</div>
     <div class="qa-grid">
-      <div class="qa" onclick="location.hash='#/generate'"><b>⚡ Generate a batch</b><span>AI campaign builder — pick platforms, get posts.</span></div>
-      <div class="qa" onclick="location.hash='#/autopilot'"><b>⊛ AutoPilot</b><span>Set it up once, content writes itself weekly.</span></div>
-      <div class="qa" onclick="location.hash='#/videostudio'"><b>🎥 Video Studio</b><span>Prompt → multi-scene AI video. Reels, TikTok, Shorts.</span></div>
-      <div class="qa" onclick="location.hash='#/contentlift'"><b>⇪ Content Lift</b><span>Paste a URL or text → a week of posts.</span></div>
+      <div class="qa" onclick="location.hash='#/generate'"><span class="qa-icon" data-icon="generate"></span><b>Generate a batch</b><span>AI campaign builder — pick platforms, get posts.</span><i>Open builder <b>↗</b></i></div>
+      <div class="qa" onclick="location.hash='#/autopilot'"><span class="qa-icon" data-icon="autopilot"></span><b>AutoPilot</b><span>Set it up once, content writes itself weekly.</span><i>Configure workflow <b>↗</b></i></div>
+      <div class="qa" onclick="location.hash='#/videostudio'"><span class="qa-icon" data-icon="video"></span><b>Video Studio</b><span>Prompt → multi-scene AI video. Reels, TikTok, Shorts.</span><i>Open studio <b>↗</b></i></div>
+      <div class="qa" onclick="location.hash='#/contentlift'"><span class="qa-icon" data-icon="contentlift"></span><b>Content Lift</b><span>Paste a URL or text → a week of posts.</span><i>Lift an idea <b>↗</b></i></div>
     </div>
 
     <div class="section-title">Recent posts <a href="#/library">view all →</a></div>
@@ -225,7 +338,7 @@ async function runGenerate() {
 
   const btn = $('genBtn'); btn.disabled = true;
   $('genStatus').textContent = 'Generating your batch…';
-  $('genResults').innerHTML = '<div class="empty-big"><div class="ico">⚡</div><b>Building your content batch…</b><p>Writing posts and lining up images. This usually takes 10-30 seconds.</p></div>';
+  $('genResults').innerHTML = '<div class="empty-big"><div class="ico" data-icon="bolt"></div><b>Building your content batch…</b><p>Writing posts and lining up images. This usually takes 10-30 seconds.</p></div>';
 
   try {
     const token = await authToken();
@@ -384,10 +497,10 @@ function libCardHTML(p) {
 }
 
 function emptyLibraryHTML() {
-  return `<div class="empty-big"><div class="ico">▤</div>
+  return `<div class="empty-big"><div class="ico" data-icon="library"></div>
     <b>No posts in your library yet</b>
     <p>Generate your first batch and every post will appear here — drafts, scheduled, posted, all searchable.</p>
-    <a class="btn primary" href="#/generate">⚡ Generate a batch</a></div>`;
+    <a class="btn primary" href="#/generate"><span data-icon="bolt"></span> Generate a batch</a></div>`;
 }
 
 async function exportLibrary() {
@@ -500,7 +613,7 @@ function useTemplate(id) {
    ============================================================ */
 function renderBrands() {
   if (!brands.length) {
-    $('main').innerHTML = `<div class="empty-big"><div class="ico">◉</div>
+    $('main').innerHTML = `<div class="empty-big"><div class="ico" data-icon="brands"></div>
       <b>No brands yet</b><p>Add your first brand to give the AI your voice, audience and offer.</p>
       <button class="btn primary" onclick="STMZ.newBrand()">+ Add a brand</button></div>`;
     return;
@@ -1599,13 +1712,13 @@ const CONTENT_MIX = [
 function renderMonthPlan() {
   const brand = activeBrand();
   if (!brand) {
-    $('main').innerHTML = `<div class="empty-big"><div class="ico">▦</div><b>Add a brand first</b><p>The 30-Day Plan writes a full month of content in your brand's voice.</p><button class="btn primary" onclick="STMZ.newBrand()">Create a brand</button></div>`;
+    $('main').innerHTML = `<div class="empty-big"><div class="ico" data-icon="monthplan"></div><b>Add a brand first</b><p>The 30-Day Plan writes a full month of content in your brand's voice.</p><button class="btn primary" onclick="STMZ.newBrand()">Create a brand</button></div>`;
     return;
   }
   const platforms = Object.keys(BEST_TIMES);
   $('main').innerHTML = `
     <div class="ap-hero">
-      <h3>▦ A full month of content — planned, written, and scheduled in one click</h3>
+      <h3><span class="inline-icon" data-icon="monthplan"></span>A full month of content — planned, written, and scheduled in one click</h3>
       <p>The hardest part of social media isn't writing one post — it's deciding <em>what to post every day for a month</em> without repeating yourself. This builds a complete 30-day calendar with a healthy <b>mix</b> of post types (educational, engagement, story, promo, social-proof), writes every one in your brand voice, finds a matching image, and drops each onto its best day &amp; time. You approve in the calendar — nothing posts without you.</p>
       <div class="ap-status-row">
         <div class="ap-status-item">Posts created<b id="mpCount">30</b></div>
@@ -1752,7 +1865,7 @@ async function monthPlanGenerate() {
 function renderPlanner() {
   const brand = activeBrand();
   if (!brand) {
-    $('main').innerHTML = `<div class="empty-big"><div class="ico">◷</div><b>Add a brand first</b><p>Best Time to Post tunes itself to each brand you manage.</p><button class="btn primary" onclick="STMZ.newBrand()">Create a brand</button></div>`;
+    $('main').innerHTML = `<div class="empty-big"><div class="ico" data-icon="planner"></div><b>Add a brand first</b><p>Best Time to Post tunes itself to each brand you manage.</p><button class="btn primary" onclick="STMZ.newBrand()">Create a brand</button></div>`;
     return;
   }
 
@@ -2401,11 +2514,25 @@ function renderVideoStudio() {
   const tier = currentTier();
   const maxSec = tier.maxVideoSec || 30;
   $('main').innerHTML = `
-    <p class="intro" style="margin-bottom:18px">Type any prompt — AI writes the script, fetches real video clips or stock photos from Pexels per scene, then renders the final video in your browser. Optional voice narration + your own music. <b>Free, no third-party render service.</b></p>
+    <div class="studio-hero">
+      <div><span class="eyebrow">Creative engine / 01</span><h2>Make a video people actually finish.</h2><p>Start with a brief. STMZ turns it into a scene-by-scene short with real visuals, narration, animated captions and a download-ready render.</p></div>
+      <div class="studio-steps"><span><b>01</b> Brief</span><span><b>02</b> Direct</span><span><b>03</b> Render</span></div>
+    </div>
+    <div class="studio-quick"><span>Start with a direction</span><button type="button" onclick="document.getElementById('vs_prompt').value='A 30-second launch Reel for our newest product, with a bold hook, three proof points and a clear call to action.'">Product launch</button><button type="button" onclick="document.getElementById('vs_prompt').value='A warm founder story that explains why we started, what we believe, and why customers choose us.'">Founder story</button><button type="button" onclick="document.getElementById('vs_prompt').value='A fast educational Reel that teaches one useful idea in three simple steps, ending with a save-worthy takeaway.'">Educational tip</button></div>
     <div class="builder" style="margin-top:0">
-      <label class="fld">What's the video about?</label>
-      <textarea class="t" id="vs_prompt" rows="3" placeholder="e.g. Announce our 30% summer sale on handmade leather sandals — free delivery this week across Pakistan"></textarea>
-      <div class="row" style="margin-top:14px">
+      <label class="fld">The creative brief</label>
+      <textarea class="t" id="vs_prompt" rows="4" placeholder="Tell the studio what to make, who it is for, and what action you want viewers to take…"></textarea>
+      <p class="field-note">Tip: include the offer, audience and desired action. The studio will shape the hook, pacing and scene direction for you.</p>
+      <div class="vs-control-grid" style="margin-top:14px">
+        <div><label class="fld">Publish to</label>
+          <select class="t" id="vs_platform" onchange="STMZ.vsPlatformChanged(this)">
+            <option value="reels" selected>Reels / TikTok / Shorts</option>
+            <option value="linkedin">LinkedIn vertical</option>
+            <option value="square">Instagram square / LinkedIn</option>
+            <option value="youtube">YouTube / X wide</option>
+          </select>
+          <p class="field-note" id="vs_platformNote">Vertical 9:16 with a fast, thumb-stopping pace.</p>
+        </div>
         <div><label class="fld">Aspect ratio</label>
           <select class="t" id="vs_aspect">
             <option value="1080x1920">9:16 Vertical (Reels, TikTok, Shorts)</option>
@@ -2423,8 +2550,19 @@ function renderVideoStudio() {
           <p style="font-size:11px;color:var(--ink-faint);margin-top:6px;line-height:1.5" id="vs_lenNote">Your <b>${tier.name}</b> plan supports up to <b>${maxSec}s</b> videos. ${maxSec < 120 ? `<a class="signal" href="#" onclick="STMZ.openPay();return false;">Upgrade for longer →</a>` : ''}</p>
         </div>
       </div>
+      <div class="vs-control-grid" style="margin-top:2px">
+        <div><label class="fld">Visual direction</label>
+          <select class="t" id="vs_mediaMode">
+            <option value="dynamic" selected>Real footage first — more movement</option>
+            <option value="stills">Cinematic stills — more control</option>
+          </select>
+          <p class="field-note">Real footage is used when available, then the studio gracefully falls back to stills.</p>
+        </div>
+        <div class="vs-safe-note"><span class="signal">✦ Designed for the feed</span><br>Captions stay clear of the main action and the workflow always exports a browser-ready WebM.</div>
+        <div></div>
+      </div>
       <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <button class="btn primary" id="vsScriptBtn" onclick="STMZ.vsGenerateScript()">✦ Generate the script</button>
+        <button class="btn primary" id="vsScriptBtn" onclick="STMZ.vsGenerateScript()">✦ Build my storyboard</button>
         <span class="quota" id="vs_status"></span>
       </div>
     </div>
@@ -2446,6 +2584,27 @@ function vsLengthChanged(sel) {
     return;
   }
   if (note) note.textContent = `Your ${tier.name} plan supports up to ${max}s videos.`;
+}
+
+function vsPlatformChanged(sel) {
+  const presets = {
+    reels:    { aspect: '1080x1920', length: '30', note: 'Vertical 9:16 with a fast, thumb-stopping pace.' },
+    linkedin: { aspect: '1080x1920', length: '30', note: 'Vertical 9:16 with a clear, professional story arc.' },
+    square:   { aspect: '1080x1080', length: '30', note: 'Square 1:1 that stays balanced in feeds and carousels.' },
+    youtube:  { aspect: '1920x1080', length: '60', note: 'Wide 16:9 with room for a longer explanation.' },
+  };
+  const preset = presets[sel?.value] || presets.reels;
+  const aspect = $('vs_aspect');
+  const length = $('vs_length');
+  if (aspect) aspect.value = preset.aspect;
+  if (length) {
+    const max = currentTier().maxVideoSec || 30;
+    const requested = parseInt(preset.length, 10);
+    length.value = String(requested <= max ? requested : Math.min(30, max));
+  }
+  const note = $('vs_platformNote');
+  if (note) note.textContent = preset.note;
+  if (length) vsLengthChanged(length);
 }
 
 async function vsGenerateScript() {
@@ -2744,6 +2903,8 @@ async function vsMakeVideo() {
     narrationLang:   $('vs_lang')?.value         || 'en',
     showWatermark:   ($('vs_watermark')?.value   || 'show') !== 'hide',
     brandName:       activeBrand()?.name || '',
+    platform:        $('vs_platform')?.value || 'reels',
+    mediaMode:       $('vs_mediaMode')?.value || 'dynamic',
   };
 
   try {
@@ -3171,6 +3332,7 @@ function closeBrand() { $('brandModal').classList.remove('show'); }
    ============================================================ */
 const ADMIN_EMAILS = [
   'syedimranyousafpk836@gmail.com',
+  'salmanyousafpk571@gmail.com',
 ];
 function isFounder() {
   const e = (user?.email || '').toLowerCase();
@@ -3323,7 +3485,7 @@ async function onbNext() {
     brands = [...brands, brand];
     activeBrandId = brand.id;
     await Storage.saveBrand(brand);
-    await Storage.setActiveBrandId(brand.id);
+    await Storage.setActiveBrand(brand.id);
     renderBrandSelect();
     onbStep = 3; showOnbStep(3); return;
   }
@@ -3511,19 +3673,52 @@ document.addEventListener('error', (e) => {
 }, true);  // capture phase = we beat the element's own onerror
 
 if ('serviceWorker' in navigator) {
-  // Single registration; the controllerchange listener auto-reloads tabs
-  // when a new SW takes over (sw.js itself calls skipWaiting on install
-  // and clients.claim on activate, so the chain Just Works).
+  // Updates wait for an explicit tap. This prevents a mid-edit reload while
+  // still making deployed changes visible in every installed app and tab.
   let _reloaded = false;
+  let _updateRequested = false;
+
+  function showAppUpdate(reg) {
+    if (document.getElementById('stmzUpdateBanner')) return;
+    const banner = document.createElement('div');
+    banner.id = 'stmzUpdateBanner';
+    banner.className = 'stmz-update-banner';
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+    banner.innerHTML = `<div><strong>A new STMZ Kinetic update is ready.</strong><span>Refresh once to use the latest workspace.</span></div><button type="button" class="btn primary sm" id="stmzUpdateBtn">Update now</button>`;
+    document.body.appendChild(banner);
+    const button = document.getElementById('stmzUpdateBtn');
+    button?.addEventListener('click', () => {
+      if (!reg.waiting) { location.reload(); return; }
+      _updateRequested = true;
+      button.disabled = true;
+      button.textContent = 'Updating…';
+      reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+    });
+  }
+
+  function watchForAppUpdate(reg) {
+    if (reg.waiting) showAppUpdate(reg);
+    reg.addEventListener('updatefound', () => {
+      const worker = reg.installing;
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) showAppUpdate(reg);
+      });
+    });
+  }
+
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (_reloaded) return;
+    if (!_updateRequested || _reloaded) return;
     _reloaded = true;
     location.reload();
   });
   window.addEventListener('load', async () => {
     try {
       const reg = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
-      // Check for updates every 10 min so long-open tabs catch deploys.
+      watchForAppUpdate(reg);
+      // Check at launch and periodically so long-open installed apps catch deploys.
+      reg.update().catch(()=>{});
       setInterval(() => reg.update().catch(()=>{}), 10 * 60 * 1000);
     } catch (e) { console.warn('[STMZ] SW registration failed:', e); }
   });
@@ -3557,7 +3752,7 @@ window.STMZ = {
   openRepurpose, closeRepurpose, runRepurpose, saveRepurposed,
   // Phase 5: video studio
   vsGenerateScript, vsEditScene, vsMakeVideo, vsRedownload, vsSaveAsPost,
-  vsAudioPicked, vsAudioClear, vsLengthChanged, vsTestVoice,
+  vsAudioPicked, vsAudioClear, vsLengthChanged, vsPlatformChanged, vsTestVoice,
   openPay,
   // Phase 6: content lift
   liftMode, runLift, saveOneLift, saveAllLift, dropOneLift,

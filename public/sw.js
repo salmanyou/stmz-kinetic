@@ -1,11 +1,12 @@
-/* STMZ Kinetic service worker — v6
-   Strategy: network-first for HTML/JS (so updates show immediately),
-             cache-first for CSS/SVG (static assets safely cached).
-   skipWaiting + clients.claim so a fresh deploy replaces an old SW
-   on the very next navigation, no "wait until all tabs close". */
-const CACHE = 'stmz-v24';
+/* STMZ Kinetic service worker — v7
+   Network-first for app code and styles so a deploy is visible immediately.
+   Cache is an offline safety net, never the first source for mutable assets. */
+const CACHE = 'stmz-v26';
 
-self.addEventListener('install', e => { self.skipWaiting(); });
+self.addEventListener('install', e => { /* activate after the user chooses Update now */ });
+self.addEventListener('message', e => {
+  if (e.data?.type === 'SKIP_WAITING') self.skipWaiting();
+});
 self.addEventListener('activate', e => {
   e.waitUntil((async () => {
     const keys = await caches.keys();
@@ -21,11 +22,12 @@ self.addEventListener('fetch', e => {
   if (url.pathname.startsWith('/api/')) return;                          // never cache API
   if (url.origin !== self.location.origin) return;                       // never cache cross-origin
 
-  // network-first for HTML & JS (latest code wins)
-  if (req.destination === 'document' || url.pathname.endsWith('.js') || url.pathname.endsWith('.html') || url.pathname === '/') {
+  // Network-first for every mutable first-party asset (latest code wins).
+  // The previous cache-first CSS path was the source of stale-looking deploys.
+  if (req.destination === 'document' || ['.js','.html','.css','.svg'].some(ext => url.pathname.endsWith(ext)) || url.pathname === '/' || url.pathname.endsWith('manifest.json')) {
     e.respondWith((async () => {
       try {
-        const fresh = await fetch(req);
+        const fresh = await fetch(req, { cache: 'no-store' });
         const cache = await caches.open(CACHE);
         cache.put(req, fresh.clone()).catch(()=>{});
         return fresh;
@@ -36,7 +38,7 @@ self.addEventListener('fetch', e => {
     })());
     return;
   }
-  // cache-first for everything else (CSS, SVG, images, manifest)
+  // Images and other immutable media may use the cache first.
   e.respondWith(
     caches.match(req).then(hit => {
       if (hit) return hit;
