@@ -1350,3 +1350,35 @@ body { min-width:320px; background:var(--surface-0); }
   .setup-step .btn { margin-top:14px; }
   .setup-foot { flex-wrap:wrap; }
 }
+
+/* ============================================================
+   LAPTOP / DESKTOP COMPOSITION — intentional wide-screen rhythm
+   ============================================================ */
+@media (min-width:921px) {
+  .wrap { max-width:1240px; }
+  .hero-split { grid-template-columns:minmax(0,1.04fr) minmax(450px,.9fr); gap:clamp(54px,5.2vw,84px); min-height:650px; padding-top:68px; padding-bottom:60px; }
+  .hero-copy { padding:4px 0 10px; }
+  .hero .tagline { margin-bottom:16px; }
+  .hero h1 { font-size:clamp(54px,5.2vw,72px); line-height:.93; max-width:15ch; }
+  .hero p.lede { max-width:52ch; margin-top:18px; font-size:18px; line-height:1.5; }
+  .hero-assure { margin-top:14px; }
+  .hero-cta { margin-top:24px; }
+  .hero-meta { margin-top:20px; }
+  .hero-assure { max-width:560px; }
+  .hero-meta { gap:18px; }
+  .hero-preview { transform:perspective(1200px) rotateY(-2deg) rotateX(1deg); box-shadow:0 28px 80px rgba(0,0,0,.48), 0 0 0 8px rgba(212,255,50,.025); }
+  .proof-strip { max-width:1240px; padding-left:20px; padding-right:20px; }
+  #howitworks .tools, #builtfor .tools { grid-template-columns:repeat(3, minmax(0,1fr)); }
+  #features .tools { grid-template-columns:repeat(3, minmax(0,1fr)); }
+  #workflow .tools { grid-template-columns:repeat(4, minmax(0,1fr)); }
+  #features .feature-card { min-height:286px; padding:24px; }
+  #workflow .tool-card { padding:24px 22px; }
+  .block { scroll-margin-top:76px; }
+}
+
+@media (min-width:921px) and (max-width:1120px) {
+  .hero-split { grid-template-columns:minmax(0,1fr) minmax(410px,.92fr); gap:42px; }
+  .hero h1 { font-size:clamp(50px,5.4vw,62px); max-width:15ch; }
+  .hero p.lede { font-size:16px; }
+  #workflow .tools { grid-template-columns:repeat(2, minmax(0,1fr)); }
+}
