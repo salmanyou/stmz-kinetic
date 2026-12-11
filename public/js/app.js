@@ -3707,53 +3707,50 @@ document.addEventListener('error', (e) => {
 }, true);  // capture phase = we beat the element's own onerror
 
 if ('serviceWorker' in navigator) {
-  // Updates wait for an explicit tap. This prevents a mid-edit reload while
-  // still making deployed changes visible in every installed app and tab.
   let _reloaded = false;
-  let _updateRequested = false;
+  const BUILD_CHECK_KEY = 'stmz_build_signature';
 
-  function showAppUpdate(reg) {
-    if (document.getElementById('stmzUpdateBanner')) return;
-    const banner = document.createElement('div');
-    banner.id = 'stmzUpdateBanner';
-    banner.className = 'stmz-update-banner';
-    banner.setAttribute('role', 'status');
-    banner.setAttribute('aria-live', 'polite');
-    banner.innerHTML = `<div><strong>A new STMZ Kinetic update is ready.</strong><span>Refresh once to use the latest workspace.</span></div><button type="button" class="btn primary sm" id="stmzUpdateBtn">Update now</button>`;
-    document.body.appendChild(banner);
-    const button = document.getElementById('stmzUpdateBtn');
-    button?.addEventListener('click', () => {
-      if (!reg.waiting) { location.reload(); return; }
-      _updateRequested = true;
-      button.disabled = true;
-      button.textContent = 'Updating…';
-      reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-    });
-  }
-
-  function watchForAppUpdate(reg) {
-    if (reg.waiting) showAppUpdate(reg);
-    reg.addEventListener('updatefound', () => {
-      const worker = reg.installing;
-      if (!worker) return;
-      worker.addEventListener('statechange', () => {
-        if (worker.state === 'installed' && navigator.serviceWorker.controller) showAppUpdate(reg);
+  async function checkForFreshBuild() {
+    try {
+      const response = await fetch('/__stmz_build', {
+        cache: 'no-store',
+        headers: { 'cache-control': 'no-cache' }
       });
-    });
+      if (!response.ok) return;
+      const payload = await response.json();
+      if (!payload?.version) return;
+      const previous = sessionStorage.getItem(BUILD_CHECK_KEY);
+      sessionStorage.setItem(BUILD_CHECK_KEY, payload.version);
+      if (previous && previous !== payload.version && !_reloaded) {
+        _reloaded = true;
+        location.reload();
+      }
+    } catch { /* Static-only hosts do not expose the optional build endpoint. */ }
   }
+
+  // A first controller is normal during a brand-new install and does not need
+  // a second reload. Any later controller change means a new build won.
+  let hadController = Boolean(navigator.serviceWorker.controller);
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!_updateRequested || _reloaded) return;
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (_reloaded) return;
     _reloaded = true;
     location.reload();
   });
   window.addEventListener('load', async () => {
     try {
-      const reg = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
-      watchForAppUpdate(reg);
+      const reg = await navigator.serviceWorker.register('/sw.js?v=20261211-27', { updateViaCache: 'none' });
       // Check at launch and periodically so long-open installed apps catch deploys.
       reg.update().catch(()=>{});
-      setInterval(() => reg.update().catch(()=>{}), 10 * 60 * 1000);
+      checkForFreshBuild();
+      setInterval(() => {
+        reg.update().catch(()=>{});
+        checkForFreshBuild();
+      }, 5 * 60 * 1000);
     } catch (e) { console.warn('[STMZ] SW registration failed:', e); }
   });
 }

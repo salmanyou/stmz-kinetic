@@ -1,9 +1,14 @@
-/* STMZ Kinetic service worker — v7
+/* STMZ Kinetic service worker — v8
    Network-first for app code and styles so a deploy is visible immediately.
-   Cache is an offline safety net, never the first source for mutable assets. */
-const CACHE = 'stmz-v26';
+   Cache is an offline safety net, never the first source for mutable assets.
+   Every deployment must bump CACHE so installed PWAs discard old media safely. */
+const CACHE = 'stmz-v27';
 
-self.addEventListener('install', e => { /* activate after the user chooses Update now */ });
+self.addEventListener('install', e => {
+  // Activate immediately so open tabs and installed PWAs can be refreshed onto
+  // the latest build without requiring the user to discover an update banner.
+  e.waitUntil(self.skipWaiting());
+});
 self.addEventListener('message', e => {
   if (e.data?.type === 'SKIP_WAITING') self.skipWaiting();
 });
@@ -12,6 +17,12 @@ self.addEventListener('activate', e => {
     const keys = await caches.keys();
     await Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)));
     await self.clients.claim();
+
+    // Old app shells may still be running code that does not know about the
+    // automatic update flow. Navigate every open same-origin window once the
+    // new worker controls it, so those tabs cannot remain on the old build.
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: false });
+    await Promise.all(clients.map(client => client.navigate(client.url).catch(() => null)));
   })());
 });
 
@@ -20,6 +31,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.pathname.startsWith('/api/')) return;                          // never cache API
+  if (url.pathname === '/__stmz_build') return;                          // always re-check deploy signature
   if (url.origin !== self.location.origin) return;                       // never cache cross-origin
 
   // Network-first for every mutable first-party asset (latest code wins).

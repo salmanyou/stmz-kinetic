@@ -12,6 +12,7 @@
 import express from 'express';
 import cors from 'cors';
 import crypto from 'crypto';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -1422,6 +1423,33 @@ app.post('/api/paddle/webhook', express.raw({type:'*/*'}), async (req, res) => {
    Static + clean routes
    ============================================================ */
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// A no-store signature lets long-open tabs detect a deploy even when a future
+// release forgets to bump the service-worker cache name.
+const BUILD_FILES = [
+  'index.html',
+  'manifest.json',
+  'sw.js',
+  path.join('css', 'style.css'),
+  path.join('js', 'firebase-config.js'),
+  path.join('js', 'storage.js'),
+  path.join('js', 'app.js'),
+].map(file => path.join(PUBLIC_DIR, file));
+
+app.get('/__stmz_build', (req, res) => {
+  const signature = BUILD_FILES.map(file => {
+    try {
+      const stat = fs.statSync(file);
+      return `${stat.mtimeMs}:${stat.size}`;
+    } catch {
+      return 'missing';
+    }
+  }).join('|');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.json({ version: signature });
+});
 
 // Aggressively prevent browser caching of HTML & JS so a deploy takes
 // effect immediately (was the cause of "old browsers don't see new modules").
