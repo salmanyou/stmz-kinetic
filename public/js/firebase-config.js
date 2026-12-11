@@ -35,18 +35,20 @@ export const paddleConfig = {
   // Single legacy price (kept for backwards compatibility — points to Pro):
   priceId:       "pri_01kvemxen3f4jnnp9x8n5g6zh5",
   // Three-tier prices:
-  priceStarter:  "pri_01kvem7zbb52pybttqqwend7gw",      // $9/mo  — 1 brand, 50 posts/mo
-  pricePro:      "pri_01kvemxen3f4jnnp9x8n5g6zh5",          // $19/mo — 5 brands, unlimited, LinkedIn + webhook
-  priceAgency:   "pri_01kven1t706d1h75cm3vjzp4vq",       // $49/mo — unlimited brands, priority AI
+  priceStarter:  "pri_01kvem7zbb52pybttqqwend7gw",      // $9/mo  — 1 brand, 300 Kinetic tokens/mo
+  pricePro:      "pri_01kvemxen3f4jnnp9x8n5g6zh5",          // $19/mo — 5 brands, 1,500 tokens/mo
+  priceAgency:   "pri_01kven1t706d1h75cm3vjzp4vq",       // $49/mo — unlimited brands, 5,000 tokens/mo
 };
 
 // Tier definitions used by the UI. Server enforces these limits via the
 // subscription.tier field stored in Firestore.
 export const TIERS = [
-  { id:'starter', name:'Starter', price:9,  brands:1,        postsPerMonth:50,    linkedin:true,  webhook:false, priority:false, maxVideoSec:30  },
-  { id:'pro',     name:'Pro',     price:19, brands:5,        postsPerMonth:null,  linkedin:true,  webhook:true,  priority:false, maxVideoSec:90  },
+  { id:'starter', name:'Starter', price:9,  brands:1,        postsPerMonth:50,    monthlyTokens:300,  linkedin:true,  webhook:false, priority:false, maxVideoSec:30  },
+  { id:'pro',     name:'Pro',     price:19, brands:5,        postsPerMonth:null,  monthlyTokens:1500, linkedin:true,  webhook:true,  priority:false, maxVideoSec:90  },
   { id:'agency',  name:'Agency',  price:49, brands:Infinity, postsPerMonth:null,  linkedin:true,  webhook:true,  priority:true,  maxVideoSec:120 },
 ];
+
+export const TOKEN_LIMITS = { freeDaily:20, starterMonthly:300, proMonthly:1500, agencyMonthly:5000 };
 
 export const isConfigured = !firebaseConfig.apiKey.startsWith("PASTE_");
 

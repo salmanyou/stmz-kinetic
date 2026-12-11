@@ -284,17 +284,150 @@ function extractJSON(text) {
 }
 
 /* ============================================================
-   Demo rate limit + subscription check
+   Kinetic token economy + subscription check
+   ------------------------------------------------------------
+   Tokens are product credits, not raw provider tokens. Every AI action has
+   a predictable cost, free users receive a daily allowance, and subscribers
+   receive a plan-sized monthly allowance. Signed-in usage is persisted in
+   Firestore; anonymous usage is intentionally conservative and IP-scoped.
    ============================================================ */
-const DEMO_LIMIT = parseInt(process.env.DEMO_LIMIT || '3', 10);
-const demoBuckets = new Map();
+const FREE_DAILY_TOKENS = parseInt(process.env.FREE_DAILY_TOKENS || '20', 10);
+const CREDIT_PLANS = Object.freeze({
+  free:    { id:'free',    name:'Free',    mode:'day',   limit:FREE_DAILY_TOKENS },
+  starter: { id:'starter', name:'Starter', mode:'month', limit:300 },
+  pro:     { id:'pro',     name:'Pro',     mode:'month', limit:1500 },
+  agency:  { id:'agency',  name:'Agency',  mode:'month', limit:5000 },
+  founder: { id:'founder', name:'Founder', mode:'month', unlimited:true },
+});
+const CREDIT_COSTS = Object.freeze({
+  writer:3, assistant:3, campaign:14, ideas:8, variants:5, repurpose:8,
+  videoScript:18, contentLift:22, replyAssistant:5, insights:10, bulkProduct:24,
+});
+const anonymousCreditBuckets = new Map();
 function todayKey() { return new Date().toISOString().slice(0,10); }
-function demoConsume(ip) {
+function monthKey() { return new Date().toISOString().slice(0,7); }
+function usageWindowKey(plan) { return plan.mode === 'day' ? todayKey() : monthKey(); }
+function usageResetAt(plan, now = Date.now()) {
+  const d = new Date(now);
+  if (plan.mode === 'day') return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+}
+function creditCost(systemKey, body = {}) {
+  if (systemKey === 'campaign') return Math.max(8, Math.min(60, (parseInt(body.count, 10) || 7) * 2));
+  if (systemKey === 'videoScript') return Math.max(12, Math.min(60, 12 + Math.ceil((parseInt(body.targetSec, 10) || 18) / 15) * 3));
+  if (systemKey === 'bulkProduct') {
+    const products = Array.isArray(body.products) ? body.products.length : 1;
+    const perProduct = Math.max(1, Math.min(5, parseInt(body.postsPerProduct, 10) || 3));
+    return Math.max(16, Math.min(80, 8 + products * perProduct * 2));
+  }
+  return CREDIT_COSTS[systemKey] || 5;
+}
+function anonymousIp(req) {
+  return (req.headers['x-forwarded-for']?.split(',')[0] || req.socket?.remoteAddress || 'unknown').trim();
+}
+function planForSubscription(sub) {
+  if (sub?.founder || sub?.tier === 'founder') return CREDIT_PLANS.founder;
+  return CREDIT_PLANS[sub?.active ? sub.tier : 'free'] || CREDIT_PLANS.free;
+}
+function formatUsage(plan, used, extra = {}) {
+  const limit = plan.unlimited ? null : plan.limit;
+  return {
+    plan: plan.id,
+    planName: plan.name,
+    window: plan.mode,
+    limit,
+    used: plan.unlimited ? 0 : Math.max(0, used),
+    remaining: plan.unlimited ? null : Math.max(0, limit - used),
+    unlimited: !!plan.unlimited,
+    resetsAt: plan.unlimited ? null : usageResetAt(plan),
+    ...extra,
+  };
+}
+function getAnonymousUsage(req) {
+  const ip = anonymousIp(req);
   const day = todayKey();
-  const b = demoBuckets.get(ip);
-  if (!b || b.day !== day) { demoBuckets.set(ip,{count:1,day}); return {allowed:true, remaining: DEMO_LIMIT-1}; }
-  if (b.count >= DEMO_LIMIT) return {allowed:false, remaining:0};
-  b.count += 1; return {allowed:true, remaining: DEMO_LIMIT - b.count};
+  const b = anonymousCreditBuckets.get(ip);
+  if (!b || b.day !== day) {
+    const next = { day, used:0 };
+    anonymousCreditBuckets.set(ip, next);
+    if (anonymousCreditBuckets.size > 5000) {
+      for (const [key, value] of anonymousCreditBuckets) {
+        if (value.day !== day) anonymousCreditBuckets.delete(key);
+      }
+    }
+    return next;
+  }
+  return b;
+}
+async function usageForSubscription(sub, req) {
+  const plan = planForSubscription(sub);
+  if (plan.unlimited) return formatUsage(plan, 0);
+  if (sub?.uid && adminDb) {
+    try {
+      const snap = await adminDb.collection('users').doc(sub.uid).get();
+      const raw = snap.exists ? (snap.data()?.tokenUsage || {}) : {};
+      const key = usageWindowKey(plan);
+      return formatUsage(plan, raw.windowKey === key ? (Number(raw.used) || 0) : 0);
+    } catch (err) {
+      console.warn('[tokens] Firestore read failed; falling back to anonymous safety bucket:', err.message);
+    }
+  }
+  const local = getAnonymousUsage(req);
+  return formatUsage(CREDIT_PLANS.free, local.used);
+}
+async function reserveCredits(req, sub, cost) {
+  const plan = planForSubscription(sub);
+  if (plan.unlimited) return { allowed:true, usage:formatUsage(plan, 0), cost, sub, anonymous:false };
+  const key = usageWindowKey(plan);
+  if (sub?.uid && adminDb) {
+    try {
+      let result;
+      const ref = adminDb.collection('users').doc(sub.uid);
+      await adminDb.runTransaction(async tx => {
+        const snap = await tx.get(ref);
+        const raw = snap.exists ? (snap.data()?.tokenUsage || {}) : {};
+        const used = raw.windowKey === key ? (Number(raw.used) || 0) : 0;
+        if (used + cost > plan.limit) {
+          result = { allowed:false, usage:formatUsage(plan, used), cost, sub, anonymous:false };
+          return;
+        }
+        const nextUsed = used + cost;
+        tx.set(ref, { tokenUsage:{ windowKey:key, used:nextUsed, updatedAt:Date.now() } }, { merge:true });
+        result = { allowed:true, usage:formatUsage(plan, nextUsed), cost, sub, anonymous:false };
+      });
+      return result;
+    } catch (err) {
+      console.warn('[tokens] Firestore reservation failed; using anonymous safety bucket:', err.message);
+    }
+  }
+  const bucket = getAnonymousUsage(req);
+  if (bucket.used + cost > FREE_DAILY_TOKENS) {
+    return { allowed:false, usage:formatUsage(CREDIT_PLANS.free, bucket.used), cost, sub, anonymous:true, ip:anonymousIp(req) };
+  }
+  bucket.used += cost;
+  return { allowed:true, usage:formatUsage(CREDIT_PLANS.free, bucket.used), cost, sub, anonymous:true, ip:anonymousIp(req) };
+}
+async function refundCredits(reservation) {
+  if (!reservation || reservation.sub?.founder || reservation.sub?.tier === 'founder') return;
+  const { sub, cost } = reservation;
+  const plan = planForSubscription(sub);
+  const key = usageWindowKey(plan);
+  if (sub?.uid && adminDb) {
+    try {
+      const ref = adminDb.collection('users').doc(sub.uid);
+      await adminDb.runTransaction(async tx => {
+        const snap = await tx.get(ref);
+        const raw = snap.exists ? (snap.data()?.tokenUsage || {}) : {};
+        if (raw.windowKey !== key) return;
+        tx.set(ref, { tokenUsage:{ windowKey:key, used:Math.max(0, (Number(raw.used) || 0) - cost), updatedAt:Date.now() } }, { merge:true });
+      });
+    } catch (err) {
+      console.warn('[tokens] Credit refund failed:', err.message);
+    }
+    return;
+  }
+  const bucket = anonymousCreditBuckets.get(reservation.ip);
+  if (bucket && bucket.day === todayKey()) bucket.used = Math.max(0, bucket.used - cost);
 }
 
 // Per-IP rolling rate limit for unauthenticated proxy endpoints.
@@ -343,21 +476,21 @@ async function checkSubscription(req) {
     // Auth is enough to verify the two founder accounts. Firestore is only
     // needed for ordinary subscription lookups, so a temporary DB outage
     // must not lock the owners out of their own workspace.
-    if (!adminAuth) return { active:false, expiresAt:null, tier:null, reason:'no-admin' };
+    if (!adminAuth) return { active:false, expiresAt:null, tier:'free', uid:null, reason:'no-admin' };
     const authz = req.headers.authorization || '';
     const token = authz.startsWith('Bearer ') ? authz.slice(7) : null;
-    if (!token) return { active:false, expiresAt:null, tier:null, reason:'no-token' };
+    if (!token) return { active:false, expiresAt:null, tier:'free', uid:null, reason:'no-token' };
     const decoded = await adminAuth.verifyIdToken(token);
     // ─── Founder bypass: full unlimited access ───
     if (decoded.email && ADMIN_EMAILS.includes(decoded.email.toLowerCase())) {
       return { active:true, founder:true, expiresAt:null, tier:'founder', uid:decoded.uid };
     }
-    if (!adminDb) return { active:false, expiresAt:null, tier:null, uid:decoded.uid, reason:'no-db' };
+    if (!adminDb) return { active:false, expiresAt:null, tier:'free', uid:decoded.uid, reason:'no-db' };
     const snap = await adminDb.collection('users').doc(decoded.uid).get();
-    if (!snap.exists) return { active:false, expiresAt:null, tier:null, uid:decoded.uid };
+    if (!snap.exists) return { active:false, expiresAt:null, tier:'free', uid:decoded.uid };
     const sub = snap.data()?.subscription;
-    if (!sub || sub.status !== 'active') return { active:false, expiresAt:null, tier:null, uid:decoded.uid };
-    if (sub.expiresAt && Date.now() > sub.expiresAt) return { active:false, expiresAt:sub.expiresAt, tier:null, uid:decoded.uid };
+    if (!sub || sub.status !== 'active') return { active:false, expiresAt:null, tier:'free', uid:decoded.uid };
+    if (sub.expiresAt && Date.now() > sub.expiresAt) return { active:false, expiresAt:sub.expiresAt, tier:'free', uid:decoded.uid };
     return { active:true, expiresAt: sub.expiresAt || null, tier: sub.tier || sub.plan || 'pro', uid: decoded.uid };
   } catch (err) {
     return { active:false, expiresAt:null, tier:null, reason:err.message };
@@ -376,13 +509,20 @@ app.get('/healthz', (req, res) => {
     pexels: !!process.env.PEXELS_API_KEY,
     cerebras: !!process.env.CEREBRAS_API_KEY,
     scheduler: !!adminDb,
-    demoLimit: DEMO_LIMIT,
+    freeDailyTokens: FREE_DAILY_TOKENS,
+    tokenPlans: Object.fromEntries(Object.entries(CREDIT_PLANS).map(([id, p]) => [id, p.unlimited ? 'unlimited' : p.limit])),
   });
 });
 
 app.get('/api/me', express.json(), async (req, res) => {
   const sub = await checkSubscription(req);
-  res.json({ active: sub.active, expiresAt: sub.expiresAt, tier: sub.tier });
+  const usage = await usageForSubscription(sub, req);
+  res.json({ active: sub.active, founder:!!sub.founder, expiresAt: sub.expiresAt, tier: sub.tier, usage });
+});
+
+app.get('/api/usage', express.json(), async (req, res) => {
+  const sub = await checkSubscription(req);
+  res.json(await usageForSubscription(sub, req));
 });
 
 /* ============================================================
@@ -390,24 +530,31 @@ app.get('/api/me', express.json(), async (req, res) => {
    ============================================================ */
 async function gateAndRelay(req, res, { systemKey, user, parseJSON }) {
   const sub = await checkSubscription(req);
-  let demoRemaining = null;
-  if (!sub.active) {
-    const ip = (req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress || 'unknown').trim();
-    const demo = demoConsume(ip);
-    demoRemaining = demo.remaining;
-    if (!demo.allowed) {
-      return res.status(402).json({ error:'DEMO_LIMIT_REACHED', message:`You've used your ${DEMO_LIMIT} free runs for today. Subscribe to unlock unlimited.`, remaining:0 });
-    }
+  const cost = creditCost(systemKey, req.body || {});
+  const reservation = await reserveCredits(req, sub, cost);
+  if (!reservation.allowed) {
+    const windowLabel = reservation.usage.window === 'day' ? 'today' : 'this month';
+    const reset = reservation.usage.resetsAt ? ` They renew ${new Date(reservation.usage.resetsAt).toLocaleDateString()}.` : '';
+    return res.status(402).json({
+      error:'CREDITS_EXHAUSTED',
+      message:`You've used all ${reservation.usage.limit} Kinetic tokens for ${windowLabel}.${reset} Upgrade for more capacity.`,
+      usage:reservation.usage,
+      cost,
+    });
   }
   try {
     const out = await relay(SYSTEM_PROMPTS[systemKey], user);
     if (parseJSON) {
       const parsed = extractJSON(out.text);
-      if (!parsed) return res.status(502).json({ error:'PARSE_FAILED', message:'The AI returned an unexpected format. Please try again.' });
-      return res.json({ ...parsed, provider: out.provider, model: out.model, subscribed: sub.active, demoRemaining });
+      if (!parsed) {
+        await refundCredits(reservation);
+        return res.status(502).json({ error:'PARSE_FAILED', message:'The AI returned an unexpected format. Please try again.' });
+      }
+      return res.json({ ...parsed, provider: out.provider, model: out.model, subscribed: sub.active, usage:reservation.usage, creditsCost:cost });
     }
-    res.json({ text: out.text, provider: out.provider, model: out.model, subscribed: sub.active, demoRemaining });
+    res.json({ text: out.text, provider: out.provider, model: out.model, subscribed: sub.active, usage:reservation.usage, creditsCost:cost });
   } catch (err) {
+    await refundCredits(reservation);
     if (err.code === 'NO_PROVIDER') return res.status(503).json({ error:'NO_PROVIDER', message:'No AI provider configured. Add GROQ_API_KEY (free).' });
     console.error(`[${systemKey}] failed:`, err.message);
     res.status(502).json({ error:'RELAY_FAILED', message:'All AI providers are busy. Please try again.' });
@@ -753,6 +900,14 @@ async function generateAutopilotForUser(uid, userData) {
   } catch (e) { /* missing index or no posts is fine */ }
 
   const n = Math.min(Math.max(parseInt(ap.postsPerWeek,10) || 5, 1), 21);
+  const ownerEmail = String(userData.email || '').toLowerCase();
+  const creditSub = { active:true, founder:ADMIN_EMAILS.includes(ownerEmail), tier:ADMIN_EMAILS.includes(ownerEmail) ? 'founder' : (userData.subscription?.tier || 'pro'), uid };
+  const reservation = await reserveCredits({ headers:{}, socket:{} }, creditSub, creditCost('campaign', { count:n }));
+  if (!reservation.allowed) {
+    const err = new Error('Kinetic tokens exhausted');
+    err.code = 'CREDITS_EXHAUSTED'; err.usage = reservation.usage;
+    throw err;
+  }
   const platforms = (ap.platforms && ap.platforms.length) ? ap.platforms : ['Instagram','LinkedIn'];
   const mix = ap.contentMix || '30% educational, 25% engagement (questions), 20% behind-the-scenes, 15% social proof, 10% offer';
 
@@ -764,9 +919,10 @@ async function generateAutopilotForUser(uid, userData) {
     `Spread evenly across the 7 days (set the day field 1-7). Content mix target: ${mix}. ` +
     `Return STRICT JSON in the required shape.`;
 
-  const out = await relay(SYSTEM_PROMPTS.campaign, userPrompt);
-  const parsed = extractJSON(out.text);
-  if (!parsed?.posts?.length) throw new Error('parse failed');
+  try {
+    const out = await relay(SYSTEM_PROMPTS.campaign, userPrompt);
+    const parsed = extractJSON(out.text);
+    if (!parsed?.posts?.length) throw new Error('parse failed');
 
   const startMs = nextWeekStart(9);
   const dayMs = 24*60*60*1000;
@@ -800,8 +956,12 @@ async function generateAutopilotForUser(uid, userData) {
   batch.set(userRef, {
     autopilot: { ...ap, lastGeneratedAt: Date.now(), lastBatchSize: parsed.posts.length }
   }, { merge: true });
-  await batch.commit();
-  return { generated: parsed.posts.length, brand: brand.name };
+    await batch.commit();
+    return { generated: parsed.posts.length, brand: brand.name, usage:reservation.usage, creditsCost:reservation.cost };
+  } catch (err) {
+    await refundCredits(reservation);
+    throw err;
+  }
 }
 
 async function autopilotTick() {
@@ -847,7 +1007,10 @@ app.post('/api/autopilot/run-now', express.json(), async (req, res) => {
     const userSnap = await adminDb.collection('users').doc(sub.uid).get();
     const result = await generateAutopilotForUser(sub.uid, userSnap.data() || {});
     res.json({ ok:true, ...result });
-  } catch (err) { res.status(500).json({ error:'generate-failed', message: err.message }); }
+  } catch (err) {
+    if (err.code === 'CREDITS_EXHAUSTED') return res.status(402).json({ error:err.code, message:'Your token balance is empty. Tokens renew with your plan.', usage:err.usage });
+    res.status(500).json({ error:'generate-failed', message: err.message });
+  }
 });
 
 /* ============================================================

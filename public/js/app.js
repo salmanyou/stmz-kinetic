@@ -6,14 +6,15 @@
 import {
   onAuthStateChanged, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, getIdToken
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import { auth, provider, paddleConfig, isConfigured, TIERS } from './firebase-config.js';
+import { auth, provider, paddleConfig, isConfigured, TIERS, TOKEN_LIMITS } from './firebase-config.js';
 import { generatePostVideo, generateStoryVideo, downloadBlob } from './video.js';
 import { Storage } from './storage.js';
 
 /* ---------------- state ---------------- */
-const DEMO_LIMIT = 3;
+const DEMO_LIMIT = TOKEN_LIMITS.freeDaily;
 let user = null;
 let subscribed = false;
+let usage = null;
 let brands = [];
 let activeBrandId = null;
 let posts = [];           // cached library
@@ -53,8 +54,27 @@ function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('sh
 function fmtDate(ts) { if (!ts) return '—'; const d = new Date(ts); return d.toLocaleDateString(undefined, { month:'short', day:'numeric' }); }
 function todayKey() { return 'stmz_demo_' + new Date().toISOString().slice(0, 10); }
 function demoUsed() { return parseInt(localStorage.getItem(todayKey()) || '0', 10); }
-function demoLeft() { return Math.max(0, DEMO_LIMIT - demoUsed()); }
-function demoBump() { localStorage.setItem(todayKey(), String(demoUsed() + 1)); refreshSidebar(); }
+function demoLeft() { return usage && !usage.unlimited ? usage.remaining : Math.max(0, DEMO_LIMIT - demoUsed()); }
+function tokenWindowLabel() { return usage?.window === 'month' ? 'this month' : 'today'; }
+function tokenBalanceLabel() {
+  if (isFounder()) return 'Unlimited tokens';
+  if (!usage && user && subscribed) return 'Syncing tokens…';
+  if (!usage) return `${demoLeft()} tokens ${tokenWindowLabel()}`;
+  if (usage.unlimited) return 'Unlimited tokens';
+  return `${Number(usage.remaining || 0).toLocaleString()} tokens ${tokenWindowLabel()}`;
+}
+function syncUsage(next) {
+  if (next) usage = next;
+  refreshSidebar();
+}
+async function refreshUsage() {
+  try {
+    const token = await authToken();
+    const r = await fetch('/api/usage', { headers: token ? { Authorization:'Bearer '+token } : {} });
+    if (r.ok) usage = await r.json();
+  } catch {}
+  refreshSidebar();
+}
 async function authToken() { if (user) { try { return await getIdToken(user); } catch { return null; } } return null; }
 
 function updateWorkspaceStatus() {
@@ -76,9 +96,9 @@ function refreshSidebar() {
   } else if (subscribed && subscribed.tier) {
     const t = TIERS.find(x => x.id === subscribed.tier);
     const label = t ? t.name : (subscribed.tier.charAt(0).toUpperCase() + subscribed.tier.slice(1));
-    $('planInfo').textContent = `${label} · $${t?.price || '—'}/mo`;
+    $('planInfo').textContent = `${label} · ${tokenBalanceLabel()}`;
   } else {
-    $('planInfo').textContent = `${demoLeft()} batches left today`;
+    $('planInfo').textContent = tokenBalanceLabel();
   }
   const topbarBrand = $('topbarBrand');
   if (topbarBrand) topbarBrand.textContent = activeBrand()?.name || 'No brand selected';
@@ -246,6 +266,8 @@ function renderDashboard() {
   const now = Date.now(); const weekMs = 7 * 24 * 60 * 60 * 1000;
   const thisWeek = posts.filter(p => p.scheduledAt && p.scheduledAt >= now && p.scheduledAt < now + weekMs).length;
   const recent = posts.slice(0, 6);
+  const tokenText = tokenBalanceLabel();
+  const tokenMeta = usage?.unlimited ? 'No artificial cap' : usage ? `Renews ${new Date(usage.resetsAt).toLocaleDateString()}` : 'Daily allowance for free users';
 
   const bName = activeBrand()?.name || 'no brand yet';
   const apOn = autopilot?.enabled;
@@ -259,6 +281,7 @@ function renderDashboard() {
       <div class="kpi"><div class="k">In library</div><div class="v">${posts.length}</div></div>
       <div class="kpi"><div class="k">Scheduled this week</div><div class="v">${thisWeek}</div></div>
       <div class="kpi"><div class="k">Drafts · pending · scheduled · posted</div><div class="v" style="font-size:20px">${drafts}<small>·${pending}·${scheduled}·${postedTotal}</small></div></div>
+      <div class="kpi token-kpi"><div class="k">Kinetic tokens</div><div class="v">${esc(tokenText)}</div><small>${esc(tokenMeta)}</small></div>
     </div>
 
     ${renderSetupGuide()}
@@ -321,7 +344,7 @@ function renderGenerate(prefill = {}) {
       </div>
       <div style="margin-top:18px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <button class="btn primary" id="genBtn" onclick="STMZ.runGenerate()">⚡ Generate &amp; save to library</button>
-        <span class="quota" id="genStatus"></span>
+        <span class="quota" id="genStatus">${esc(tokenBalanceLabel())} · batch cost varies by size</span>
       </div>
     </div>
     <div id="genResults" style="margin-top:24px"></div>
@@ -350,7 +373,7 @@ async function runGenerate() {
     if (res.status === 402) { openPay(); throw new Error('limit'); }
     if (!res.ok) { const e = await res.json().catch(()=>({})); throw new Error(e.message || 'The AI is busy, try again.'); }
     const data = await res.json();
-    if (!data.subscribed) demoBump();
+    syncUsage(data.usage);
 
     // Save every post to the library with status=draft + scheduledAt = today+day-1
     const now = Date.now();
@@ -822,7 +845,9 @@ function renderSettings() {
       <div class="settings-row"><span class="k">Plan</span><span class="v ${subscribed?'signal':''}">${subscribed ? (() => {
         const t = TIERS.find(x => x.id === subscribed.tier);
         return t ? `${t.name} · $${t.price}/mo` : (subscribed.tier || 'Subscribed');
-      })() : 'Demo · '+DEMO_LIMIT+' batches/day'}</span></div>
+      })() : 'Free · '+DEMO_LIMIT+' tokens/day'}</span></div>
+      <div class="settings-row"><span class="k">Token balance</span><span class="v signal">${esc(tokenBalanceLabel())}</span></div>
+      ${usage && !usage.unlimited ? `<div class="settings-row"><span class="k">Resets</span><span class="v">${new Date(usage.resetsAt).toLocaleDateString()}</span></div>` : ''}
       ${subscribed && subscribed.expiresAt ? `<div class="settings-row"><span class="k">Renews / expires</span><span class="v">${new Date(subscribed.expiresAt).toLocaleDateString()}</span></div>` : ''}
       <div class="settings-row"><span class="k">&nbsp;</span>
         ${subscribed
@@ -945,7 +970,7 @@ async function aiRewritePost() {
     });
     if (res.status === 402) { openPay(); $('p_caption').value = orig; return; }
     const d = await res.json();
-    if (d.text) { $('p_caption').value = d.text; if (!d.subscribed) demoBump(); }
+    if (d.text) { $('p_caption').value = d.text; syncUsage(d.usage); }
     else $('p_caption').value = orig;
   } catch { $('p_caption').value = orig; toast('Rewrite failed.'); }
 }
@@ -1019,7 +1044,7 @@ async function runIdeas() {
     if (r.status === 402) { openPay(); throw new Error('limit'); }
     if (!r.ok) { const e = await r.json().catch(()=>({})); throw new Error(e.message || 'AI is busy.'); }
     const data = await r.json();
-    if (!data.subscribed) demoBump();
+    syncUsage(data.usage);
     cachedIdeas = data.ideas || [];
     $('ideaStatus').textContent = `${cachedIdeas.length} ideas via ${data.provider}`;
     $('ideaResults').innerHTML = renderIdeaCards(cachedIdeas);
@@ -1107,7 +1132,7 @@ async function sendChat() {
     if (d.text) {
       tMsg.classList.remove('thinking'); tMsg.textContent = d.text;
       chatHistory.push({ role:'assistant', text: d.text });
-      if (!d.subscribed) demoBump();
+      syncUsage(d.usage);
     } else {
       tMsg.classList.remove('thinking'); tMsg.textContent = '(no response — try again)';
     }
@@ -1634,7 +1659,7 @@ async function runReply() {
     if (r.status === 402) { openPay(); throw new Error('limit'); }
     if (!r.ok) throw new Error('AI is busy.');
     const data = await r.json();
-    if (!data.subscribed) demoBump();
+    syncUsage(data.usage);
     _replyResult = data;
     $('rply_status').textContent = `Ready · ${data.replies?.length || 0} options · via ${data.provider}`;
     $('rply_results').innerHTML = renderReplyResult(data);
@@ -1818,7 +1843,7 @@ async function monthPlanGenerate() {
     if (res.status === 402) { openPay(); btn.disabled=false; return; }
     if (!res.ok) { const e = await res.json().catch(()=>({})); throw new Error(e.message || 'The AI is busy — try again.'); }
     const data = await res.json();
-    if (!data.subscribed) demoBump();
+    syncUsage(data.usage);
 
     status.textContent = 'Finding a matching image for each post…';
     const withImages = await resolvePostImages(data.posts || []);
@@ -1978,7 +2003,7 @@ async function plannerFill() {
       if (res.status === 402) { openPay(); btn.disabled = false; return; }
       if (res.ok) {
         const data = await res.json();
-        if (!data.subscribed) demoBump();
+        syncUsage(data.usage);
         const now = Date.now();
         for (const item of (data.posts || [])) {
           const np = {
@@ -2159,7 +2184,7 @@ async function runInsights() {
     });
     if (r.status === 402) { openPay(); return; }
     const d = await r.json();
-    if (!d.subscribed && !d.thin) demoBump();
+    if (d.usage) syncUsage(d.usage);
     _insights = d;
     $('insightsBox').innerHTML = renderInsightsBox(d);
     if (btn) { btn.disabled = false; btn.textContent = '↻ Refresh'; }
@@ -2232,7 +2257,7 @@ async function runBulk() {
     if (r.status === 402) { openPay(); throw new Error('limit'); }
     if (!r.ok) { const e = await r.json().catch(()=>({})); throw new Error(e.message || 'AI is busy.'); }
     const d = await r.json();
-    if (!d.subscribed) demoBump();
+    syncUsage(d.usage);
     // Pexels-first image for every post of every product (parallel)
     $('bp_status').textContent = 'Finding the right photo for each post…';
     await Promise.all((d.campaign || []).flatMap(prod =>
@@ -2409,7 +2434,7 @@ async function runLift() {
       throw new Error(e.message || 'Generation failed.');
     }
     const data = await r.json();
-    if (!data.subscribed) demoBump();
+    syncUsage(data.usage);
 
     $('lift_status').textContent = 'Finding the right photo for each post…';
     _liftPosts = await resolvePostImages(data.posts || []);
@@ -2563,7 +2588,7 @@ function renderVideoStudio() {
       </div>
       <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <button class="btn primary" id="vsScriptBtn" onclick="STMZ.vsGenerateScript()">✦ Build my storyboard</button>
-        <span class="quota" id="vs_status"></span>
+        <span class="quota" id="vs_status">${esc(tokenBalanceLabel())} · storyboard cost varies by length</span>
       </div>
     </div>
     <div id="vs_scriptResult"></div>
@@ -2631,7 +2656,7 @@ async function vsGenerateScript() {
     if (r.status === 402) { openPay(); throw new Error('limit'); }
     if (!r.ok) { const e = await r.json().catch(()=>({})); throw new Error(e.message || 'AI is busy.'); }
     const data = await r.json();
-    if (!data.subscribed) demoBump();
+    syncUsage(data.usage);
     _videoScript = data;
     _videoBlob = null;
     $('vs_status').textContent = `Script ready · ${data.scenes?.length || 0} scenes · via ${data.provider}`;
@@ -3185,7 +3210,7 @@ function openVariants() {
       if (r.status === 402) { closeVariants(); openPay(); return; }
       if (!r.ok) throw new Error('AI is busy.');
       const d = await r.json();
-      if (!d.subscribed) demoBump();
+      syncUsage(d.usage);
       const labels = ['Bolder', 'More direct', 'More conversational'];
       $('variantsList').innerHTML = (d.variants || []).map((v, i) => `
         <div class="variant-card" onclick="STMZ.useVariant(${i})">
@@ -3248,7 +3273,7 @@ async function runRepurpose() {
     if (r.status === 402) { closeRepurpose(); openPay(); return; }
     if (!r.ok) throw new Error('AI is busy.');
     const d = await r.json();
-    if (!d.subscribed) demoBump();
+    syncUsage(d.usage);
     _repurposed = { ...d, platform: toPlatform };
     $('rp_status').textContent = `Adapted for ${toPlatform} via ${d.provider || 'AI'}`;
     $('rp_result').style.display = 'block';
@@ -3352,7 +3377,13 @@ function currentTier() {
     const t = TIERS.find(x => x.id === subscribed.tier);
     if (t) return t;
   }
-  return { id:'free', name:'Free', price:0, brands:1, postsPerMonth:null, linkedin:false, webhook:false, priority:false };
+  return { id:'free', name:'Free', price:0, brands:1, postsPerMonth:null, dailyTokens:TOKEN_LIMITS.freeDaily, linkedin:false, webhook:false, priority:false };
+}
+function tierTokenAllowance(t) {
+  if (!t || t.id === 'free') return '20 tokens renew daily';
+  if (t.id === 'founder') return 'Unlimited Kinetic tokens';
+  const allowance = t.monthlyTokens || ({ starter:TOKEN_LIMITS.starterMonthly, pro:TOKEN_LIMITS.proMonthly, agency:TOKEN_LIMITS.agencyMonthly }[t.id] || 0);
+  return `${allowance.toLocaleString()} tokens renew monthly`;
 }
 function tierBrandLimit() {
   const t = currentTier();
@@ -3406,11 +3437,10 @@ async function saveBrand() {
 }
 
 /* ============================================================
-   GATING (demo limit, paywall)
+   GATING (token balance, paywall)
    ============================================================ */
 function canRun() {
-  if (subscribed) return true;
-  if (demoLeft() > 0) return true;
+  if (isFounder() || !usage || usage.unlimited || Number(usage.remaining) > 0) return true;
   openPay(); return false;
 }
 
@@ -3439,6 +3469,7 @@ function renderTierGrid() {
         <ul>
           <li>${brandsLine}</li>
           <li>${postsLine}</li>
+          <li>${tierTokenAllowance(t)}</li>
           <li class="${t.linkedin?'':'off'}">LinkedIn direct posting</li>
           <li class="${t.webhook?'':'off'}">Universal webhook (Instagram, TikTok, X, etc.)</li>
           <li class="${t.priority?'':'off'}">Priority AI (faster, larger context)</li>
@@ -3573,14 +3604,17 @@ function toggleAuth(e) { if (e) e.preventDefault(); user ? logout() : login(); }
 
 async function refreshSub() {
   subscribed = false;
+  usage = null;
   const t = await authToken();
   if (t) {
     try {
       const r = await fetch('/api/me', { headers:{ Authorization:'Bearer '+t } });
       const d = await r.json();
       if (d.active) subscribed = { expiresAt: d.expiresAt, tier: d.tier || 'pro' };
+      usage = d.usage || null;
     } catch {}
   }
+  if (!usage) await refreshUsage();
   refreshSidebar();
 }
 
@@ -3615,7 +3649,7 @@ if (isConfigured && auth) {
     posts = await Storage.listPosts();
     await loadIntegrations();
     await loadAutoPilot();
-    renderBrandSelect(); refreshSidebar(); router();
+    renderBrandSelect(); await refreshUsage(); router();
     maybeStartOnboarding();
   })();
 }
